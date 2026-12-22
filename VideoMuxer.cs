@@ -36,12 +36,21 @@ public static class VideoMuxer
         [];
 #endif
 
-    public static Task MuxAsync(string videoPath, string audioPath, string outputPath, bool useWebmContainer, CancellationToken cancellationToken)
+    /// <param name="expectedDuration">The video's length as YouTube reports it (null if unknown).</param>
+    /// <returns>A note for the user when the downloaded files claimed a wrong length and the result
+    /// had to be cut to the expected one; null otherwise.</returns>
+    public static Task<string?> MuxAsync(string videoPath, string audioPath, string outputPath, bool useWebmContainer, TimeSpan? expectedDuration, CancellationToken cancellationToken)
     {
 #if ANDROID
-        return Task.Run(() => MuxAndroid(videoPath, audioPath, outputPath, useWebmContainer), cancellationToken);
+        // Android copies the samples that are actually there, so a wrong length in a file's header
+        // doesn't affect it.
+        return Task.Run(() =>
+        {
+            MuxAndroid(videoPath, audioPath, outputPath, useWebmContainer);
+            return (string?)null;
+        }, cancellationToken);
 #elif IOS || MACCATALYST
-        return MuxAppleAsync(videoPath, audioPath, outputPath, cancellationToken);
+        return MuxAppleAsync(videoPath, audioPath, outputPath, expectedDuration, cancellationToken);
 #else
         throw new PlatformNotSupportedException("La combinazione di video e audio non è supportata su questa piattaforma.");
 #endif
@@ -141,13 +150,13 @@ public static class VideoMuxer
     private static readonly string VideoMediaType = AVMediaTypes.Video.GetConstant()!;
     private static readonly string AudioMediaType = AVMediaTypes.Audio.GetConstant()!;
 
-    private static async Task MuxAppleAsync(string videoPath, string audioPath, string outputPath, CancellationToken cancellationToken)
+    private static async Task<string?> MuxAppleAsync(string videoPath, string audioPath, string outputPath, TimeSpan? expectedDuration, CancellationToken cancellationToken)
     {
         // YouTube's MP4 streams are fragmented, and for those AVFoundation by default only
         // *estimates* the duration (and track time ranges) rather than reading it from the file.
         // The estimate can be far off - here it came out at double the real length, so the merged
         // file ran twice as long with the second half black. Asking for precise duration and
-        // timing makes it scan the whole file for the true figures first.
+        // timing helps, but has not been enough on its own: see the cap below.
         var preciseTiming = new AVUrlAssetOptions { PreferPreciseDurationAndTiming = true };
         using var videoAsset = new AVUrlAsset(NSUrl.FromFilename(videoPath), preciseTiming);
         using var audioAsset = new AVUrlAsset(NSUrl.FromFilename(audioPath), preciseTiming);
@@ -185,6 +194,16 @@ public static class VideoMuxer
         var videoRange = sourceVideoTrack.TimeRange;
         var audioRange = sourceAudioTrack.TimeRange;
         var mergedDuration = CMTime.GetMinimum(videoRange.Duration, audioRange.Duration);
+
+        // Both tracks can report the same doubled length, which "the shorter of the two" doesn't
+        // catch. YouTube's own figure for the video doesn't depend on the files at all, so it is
+        // the ceiling. It is in whole seconds, hence the tolerance before cutting.
+        string? note = null;
+        if (expectedDuration is { TotalSeconds: > 0 } expected && mergedDuration.Seconds > expected.TotalSeconds + 2)
+        {
+            note = $"Durata corretta: i file indicavano {mergedDuration.Seconds:0} s, il video ne dura {expected.TotalSeconds:0}.";
+            mergedDuration = CMTime.FromSeconds(expected.TotalSeconds, 600);
+        }
 
         compositionVideo.InsertTimeRange(
             new CMTimeRange { Start = videoRange.Start, Duration = mergedDuration },
@@ -232,6 +251,8 @@ public static class VideoMuxer
             cancellationToken.ThrowIfCancellationRequested();
             throw new InvalidOperationException($"Unione non riuscita: {export.Error?.LocalizedDescription ?? export.Status.ToString()}");
         }
+
+        return note;
     }
 #endif
 }

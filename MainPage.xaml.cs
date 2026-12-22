@@ -332,6 +332,8 @@ public partial class MainPage : ContentPage
                 return;
             }
 
+            option.Duration = video.Duration;
+
             if (searchItem is not null)
             {
                 StartDownloadForSearchResult(searchItem, option);
@@ -531,7 +533,12 @@ public partial class MainPage : ContentPage
                 });
 
                 setStatus?.Invoke($"\"{title}\" · unione di video e audio...");
-                await VideoMuxer.MuxAsync(tempVideoPath, tempAudioPath, destinationPath, option.FileExtension == "webm", cts.Token);
+                var note = await VideoMuxer.MuxAsync(tempVideoPath, tempAudioPath, destinationPath, option.FileExtension == "webm", option.Duration, cts.Token);
+                if (note is not null)
+                {
+                    ShowStatus(note);
+                }
+
                 setProgress(1);
             }
             else

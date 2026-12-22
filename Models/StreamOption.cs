@@ -17,4 +17,7 @@ public class StreamOption
     public IStreamInfo? AudioStreamForMuxing { get; init; }
 
     public required string FileExtension { get; init; }
+
+    /// <summary>The video's length as YouTube reports it; null if unknown.</summary>
+    public TimeSpan? Duration { get; set; }
 }
